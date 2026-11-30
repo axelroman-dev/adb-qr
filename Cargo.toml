@@ -1,0 +1,9 @@
+[package]
+name = "adb-qr"
+version = "0.1.0"
+edition = "2024"
+description = "Empareja dispositivos Android por ADB inalámbrico escaneando un QR en la terminal"
+repository = "https://github.com/axelroman-dev/adb-qr"
+
+[dependencies]
+qrcode = { version = "0.15.0", default-features = false }
