@@ -6,7 +6,8 @@
 //!    (`WIFI:T:ADB;S:<nombre>;P:<contraseña>;;`).
 //! 2. El teléfono escanea el QR y anuncia `_adb-tls-pairing._tcp` por mDNS.
 //! 3. Lo detectamos con `adb mdns services` y ejecutamos `adb pair`.
-//! 4. Esperamos el servicio `_adb-tls-connect._tcp` de esa IP y hacemos `adb connect`.
+//! 4. Esperamos el servicio `_adb-tls-connect._tcp` de esa IP; si adb no se conecta
+//!    solo por mDNS, hacemos `adb connect` (evita entradas duplicadas).
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -120,11 +121,24 @@ fn run(opts: &Options) -> Result<(), String> {
     })
     .ok_or("Emparejado, pero no apareció el servicio de conexión. Prueba `adb connect IP:PUERTO` con el puerto que muestra el teléfono.")?;
 
-    let out = adb(&["connect", &connect.addr])?;
-    if !out.contains("connected to") {
-        return Err(format!("Falló la conexión:\n{}", out.trim()));
-    }
-    println!("✓ Conectado a {}\n", connect.addr);
+    // El servidor de adb suele conectarse solo por mDNS a los dispositivos ya
+    // emparejados (serial `<nombre>._adb-tls-connect._tcp`). Si además hiciéramos
+    // `adb connect IP:PUERTO` el dispositivo aparecería duplicado, así que primero
+    // esperamos esa conexión automática y solo conectamos a mano si no llega.
+    let auto = wait_for("Esperando conexión automática", Duration::from_secs(8), || {
+        connected_serials().into_iter().find(|s| s.starts_with(&connect.name) || *s == connect.addr)
+    });
+    let serial = match auto {
+        Some(serial) => serial,
+        None => {
+            let out = adb(&["connect", &connect.addr])?;
+            if !out.contains("connected to") {
+                return Err(format!("Falló la conexión:\n{}", out.trim()));
+            }
+            connect.addr.clone()
+        }
+    };
+    println!("✓ Conectado a {serial}\n");
 
     print!("{}", adb(&["devices", "-l"])?);
     println!("Listo: dispositivo conectado por ADB inalámbrico.");
@@ -178,6 +192,18 @@ fn mdns_services() -> Vec<Service> {
                 kind: kind.to_string(),
                 addr: addr.to_string(),
             })
+        })
+        .collect()
+}
+
+/// Seriales en estado `device` según `adb devices`.
+fn connected_serials() -> Vec<String> {
+    let Ok(out) = adb(&["devices"]) else { return Vec::new() };
+    out.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (serial, state) = line.split_once('\t')?;
+            (state.trim() == "device").then(|| serial.to_string())
         })
         .collect()
 }
